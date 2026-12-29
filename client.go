@@ -324,8 +324,18 @@ func parseRetryAfter(value string) (time.Duration, bool) {
 }
 
 func shouldRetry429(err *APIError) bool {
+	if err == nil {
+		return true
+	}
+	switch err.Code {
 	// Each interaction has a hard call limit, so retrying cannot succeed.
-	return err == nil || err.Code != "INTERACTION_LIMIT"
+	case "INTERACTION_LIMIT":
+		return false
+	// The gateway loop must jump to Cursor instead of repeating the same poll.
+	case ErrorCodeGatewayReplayLimit:
+		return false
+	}
+	return true
 }
 
 func doJSON(ctx context.Context, cfg requestConfig, method, rawURL string, body any, out any) error {
@@ -424,10 +434,12 @@ func readAPIError(resp *http.Response) *APIError {
 		Error      string   `json:"error"`
 		Code       string   `json:"code"`
 		RetryAfter *float64 `json:"retryAfter"`
+		Cursor     *int64   `json:"cursor"`
 	}
-	if len(body) > 0 && json.Unmarshal(body, &payload) == nil && (payload.Error != "" || payload.Code != "" || payload.RetryAfter != nil) {
+	if len(body) > 0 && json.Unmarshal(body, &payload) == nil && (payload.Error != "" || payload.Code != "" || payload.RetryAfter != nil || payload.Cursor != nil) {
 		apiErr.Message = payload.Error
 		apiErr.Code = payload.Code
+		apiErr.Cursor = payload.Cursor
 		if payload.RetryAfter != nil && *payload.RetryAfter > 0 {
 			apiErr.RetryAfter = time.Duration(*payload.RetryAfter * float64(time.Second))
 		}

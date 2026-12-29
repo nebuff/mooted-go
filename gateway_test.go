@@ -321,3 +321,191 @@ func TestGatewayRunChecksContext(t *testing.T) {
 		t.Fatalf("Run error = %v, want context.Canceled", err)
 	}
 }
+
+func TestGatewayReplayLimitJumpsCursor(t *testing.T) {
+	t.Run("with cursor", func(t *testing.T) {
+		ts, c := newTestServer(t, func(w http.ResponseWriter, req recordedRequest, n int) {
+			switch n {
+			case 1:
+				writeJSON(w, http.StatusOK, gatewayInfoJSON)
+			case 2:
+				writeJSON(w, http.StatusTooManyRequests, `{"error":"Too many events read again.","code":"GATEWAY_REPLAY_LIMIT","retryAfter":0.01,"cursor":1600}`)
+			default:
+				writeJSON(w, http.StatusOK, `{"events":[],"cursor":1700}`)
+			}
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		gw := c.Gateway()
+		gw.minBackoff = 5 * time.Millisecond
+		gw.maxBackoff = 10 * time.Millisecond
+		var cursors []int64
+		gw.OnCursor = func(cursor int64) {
+			cursors = append(cursors, cursor)
+			cancel()
+		}
+		err := gw.Run(ctx, func(ctx context.Context, event Event) error {
+			t.Error("handler must not run for an empty batch")
+			return nil
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run error = %v, want context.Canceled", err)
+		}
+		if len(cursors) != 1 || cursors[0] != 1700 {
+			t.Errorf("cursor callbacks = %v, want [1700]", cursors)
+		}
+		reqs := ts.Requests()
+		if len(reqs) != 3 {
+			t.Fatalf("requests = %d, want 3 (info, replay error, poll from new cursor)", len(reqs))
+		}
+		if reqs[1].Path != "/gateway/events" || reqs[1].Query.Get("after") != "1500" {
+			t.Errorf("replay request = %s?%s", reqs[1].Path, reqs[1].Query.Encode())
+		}
+		if reqs[2].Path != "/gateway/events" || reqs[2].Query.Get("after") != "1600" {
+			t.Errorf("jumped poll request = %s?%s, want after=1600", reqs[2].Path, reqs[2].Query.Encode())
+		}
+	})
+
+	t.Run("without cursor", func(t *testing.T) {
+		ts, c := newTestServer(t, func(w http.ResponseWriter, req recordedRequest, n int) {
+			if n == 1 {
+				writeJSON(w, http.StatusOK, gatewayInfoJSON)
+				return
+			}
+			writeJSON(w, http.StatusTooManyRequests, `{"error":"Too many events read again.","code":"GATEWAY_REPLAY_LIMIT"}`)
+		})
+		err := c.Gateway().Run(context.Background(), func(ctx context.Context, event Event) error {
+			return nil
+		})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("Run error = %v, want *APIError", err)
+		}
+		if apiErr.Code != ErrorCodeGatewayReplayLimit || apiErr.Cursor != nil {
+			t.Errorf("APIError = %+v", apiErr)
+		}
+		if got := len(ts.Requests()); got != 2 {
+			t.Errorf("requests = %d, want 2 (no retry without cursor)", got)
+		}
+	})
+}
+
+func TestGatewayRetriesUnauthorizedWhenConfigured(t *testing.T) {
+	ts, c := newTestServer(t, func(w http.ResponseWriter, req recordedRequest, n int) {
+		switch n {
+		case 1:
+			writeJSON(w, http.StatusOK, gatewayInfoJSON)
+		case 2:
+			writeJSON(w, http.StatusUnauthorized, `{"error":"The token was reset or revoked.","code":"INVALID_TOKEN"}`)
+		default:
+			writeJSON(w, http.StatusOK, eventBatchJSON)
+		}
+	})
+	sentinel := errors.New("stop")
+	gw := c.Gateway()
+	gw.RetryUnauthorized = 5 * time.Millisecond
+	var events []Event
+	err := gw.Run(context.Background(), func(ctx context.Context, event Event) error {
+		events = append(events, event)
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Run error = %v, want sentinel", err)
+	}
+	if len(events) != 1 || events[0].ID != 1501 {
+		t.Errorf("events after 401 retry = %+v", events)
+	}
+	reqs := ts.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("requests = %d, want 3 (info, 401, retried poll)", len(reqs))
+	}
+	for _, req := range reqs[1:] {
+		if req.Path != "/gateway/events" || req.Query.Get("after") != "1500" {
+			t.Errorf("poll request = %s?%s", req.Path, req.Query.Encode())
+		}
+	}
+}
+
+func TestEventFieldDecode(t *testing.T) {
+	deleteEvent := Event{
+		Type: EventMessageDelete,
+		Data: json.RawMessage(`{"id":4082,"channelId":363,"communityId":28,"content":"bye","userId":67,"createdAt":"2026-12-29 13:56:10","pinned":true,"attachments":[{"url":"https://mooted.app/x.png"}],"author":{"id":67,"publicId":"97254011693715","username":"bot#0768","displayName":"Go Bot","avatarUrl":"https://mooted.app/avatar.png","bot":1}}`),
+	}
+	var deleted MessageDeleteEvent
+	if err := deleteEvent.Decode(&deleted); err != nil {
+		t.Fatalf("decode MESSAGE_DELETE: %v", err)
+	}
+	if deleted.ID != 4082 || deleted.MessageID != 4082 || deleted.ChannelID != 363 || deleted.CommunityID != 28 || deleted.UserID != 67 {
+		t.Errorf("delete ids = %+v", deleted)
+	}
+	if deleted.Author.ID != 67 || deleted.AuthorID != 67 || deleted.Author.Name() != "Go Bot" || !deleted.Author.IsBot() {
+		t.Errorf("delete author = %+v (authorId %d)", deleted.Author, deleted.AuthorID)
+	}
+	if deleted.Content != "bye" || !deleted.Pinned || deleted.CreatedAt != "2026-12-29 13:56:10" || len(deleted.Attachments) != 1 || deleted.Attachments[0].URL != "https://mooted.app/x.png" {
+		t.Errorf("delete fields = %+v", deleted)
+	}
+
+	var fallback MessageDeleteEvent
+	if err := json.Unmarshal([]byte(`{"id":500,"channelId":100,"userId":123}`), &fallback); err != nil {
+		t.Fatalf("decode MESSAGE_DELETE without author: %v", err)
+	}
+	if fallback.MessageID != 500 || fallback.AuthorID != 123 || fallback.Author.ID != 0 {
+		t.Errorf("delete fallback = %+v", fallback)
+	}
+
+	memberAddEvent := Event{
+		Type: EventMemberAdd,
+		Data: json.RawMessage(`{"communityId":28,"userId":123,"user":{"id":123,"publicId":"104857600123","username":"sam#1024","displayName":"Sam","avatarUrl":"","bot":0},"nickname":"Sammy","roleIds":[7,9]}`),
+	}
+	var added MemberAddEvent
+	if err := memberAddEvent.Decode(&added); err != nil {
+		t.Fatalf("decode MEMBER_ADD: %v", err)
+	}
+	if added.CommunityID != 28 || added.UserID != 123 || added.User.ID != 123 || added.User.Name() != "Sam" || added.Nickname == nil || *added.Nickname != "Sammy" || len(added.RoleIDs) != 2 {
+		t.Errorf("member add = %+v", added)
+	}
+
+	var addedPlain MemberAddEvent
+	if err := json.Unmarshal([]byte(`{"communityId":28,"userId":123,"roleIds":[]}`), &addedPlain); err != nil {
+		t.Fatalf("decode MEMBER_ADD without user: %v", err)
+	}
+	if addedPlain.User.ID != 0 || addedPlain.Nickname != nil || addedPlain.RoleIDs == nil {
+		t.Errorf("member add plain = %+v", addedPlain)
+	}
+
+	memberRemoveEvent := Event{
+		Type: EventMemberRemove,
+		Data: json.RawMessage(`{"communityId":28,"userId":123,"user":{"id":123,"username":"sam#1024","displayName":"Sam","bot":0},"reason":"leave","roleIds":[7]}`),
+	}
+	var removed MemberRemoveEvent
+	if err := memberRemoveEvent.Decode(&removed); err != nil {
+		t.Fatalf("decode MEMBER_REMOVE: %v", err)
+	}
+	if removed.User.ID != 123 || removed.User.Name() != "Sam" || removed.Reason != "leave" || len(removed.RoleIDs) != 1 {
+		t.Errorf("member remove = %+v", removed)
+	}
+
+	memberUpdateEvent := Event{
+		Type: EventMemberUpdate,
+		Data: json.RawMessage(`{"communityId":28,"userId":123,"user":{"id":123,"username":"sam#1024","displayName":"Sam","bot":0},"roleIds":[7,9],"nickname":"Sammy","timeoutUntil":"2026-12-29T15:00:00.000Z"}`),
+	}
+	var updated MemberUpdateEvent
+	if err := memberUpdateEvent.Decode(&updated); err != nil {
+		t.Fatalf("decode MEMBER_UPDATE: %v", err)
+	}
+	if updated.User.ID != 123 || updated.User.Name() != "Sam" || updated.Nickname == nil || *updated.Nickname != "Sammy" || updated.TimeoutUntil == nil || *updated.TimeoutUntil != "2026-12-29T15:00:00.000Z" || len(updated.RoleIDs) != 2 {
+		t.Errorf("member update = %+v", updated)
+	}
+
+	messageUpdateEvent := Event{
+		Type: EventMessageUpdate,
+		Data: json.RawMessage(`{"id":200,"channelId":100,"content":"new text","previousContent":"old text","author":{"id":123,"username":"sam#1024","displayName":"Sam","bot":0},"mentions":[],"mentionRoleIds":[]}`),
+	}
+	var messageUpdated MessageUpdateEvent
+	if err := messageUpdateEvent.Decode(&messageUpdated); err != nil {
+		t.Fatalf("decode MESSAGE_UPDATE: %v", err)
+	}
+	if messageUpdated.ID != 200 || messageUpdated.ChannelID != 100 || messageUpdated.Content != "new text" || messageUpdated.PreviousContent != "old text" || messageUpdated.Author.ID != 123 {
+		t.Errorf("message update = %+v", messageUpdated)
+	}
+}

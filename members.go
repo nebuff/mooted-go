@@ -49,6 +49,30 @@ type User struct {
 	CreatedAt string `json:"createdAt,omitempty"`
 }
 
+// Name returns the display name when it is set, or the username otherwise.
+func (u User) Name() string {
+	if u.DisplayName != "" {
+		return u.DisplayName
+	}
+	return u.Username
+}
+
+// Mention returns a mention that notifies this user, such as "<@123>". It uses
+// the internal user ID, or PublicID when ID is zero. It returns an empty string
+// when neither is set.
+func (u User) Mention() string {
+	if u.ID > 0 {
+		return "<@" + strconv.FormatInt(u.ID, 10) + ">"
+	}
+	if u.PublicID != "" {
+		return "<@" + u.PublicID + ">"
+	}
+	return ""
+}
+
+// IsBot reports whether the account is a bot.
+func (u User) IsBot() bool { return bool(u.Bot) }
+
 // Member is a community member. It includes the user fields and the member's
 // community-specific fields.
 type Member struct {
@@ -60,6 +84,25 @@ type Member struct {
 	Owner        bool     `json:"owner,omitempty"`
 	Permissions  []string `json:"permissions,omitempty"`
 	Bio          string   `json:"bio,omitempty"`
+}
+
+// HasPermission reports whether the member has the named community-level
+// permission, such as "viewChannel" or "sendMessages". Owners and members with
+// the "administrator" permission have every permission. It does not check
+// channel overwrites.
+func (m Member) HasPermission(permission string) bool {
+	if permission == "" {
+		return false
+	}
+	if m.Owner {
+		return true
+	}
+	for _, held := range m.Permissions {
+		if held == "administrator" || held == permission {
+			return true
+		}
+	}
+	return false
 }
 
 // MembersPage is one page from ListMembers.
@@ -196,7 +239,8 @@ func (c *Client) BanMember(ctx context.Context, communityID, userID int64, opts 
 }
 
 // EditMemberOptions changes a member's nickname or timeout. Use Null[T]() to
-// reset the nickname or lift the timeout.
+// reset the nickname or lift the timeout. TimeoutUntil is sent as RFC 3339, for
+// example 2026-11-08T13:00:00Z; the API also accepts the millisecond form.
 type EditMemberOptions struct {
 	Nickname     Optional[string]    `json:"nickname,omitzero"`
 	TimeoutUntil Optional[time.Time] `json:"timeoutUntil,omitzero"`

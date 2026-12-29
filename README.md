@@ -102,6 +102,8 @@ err := gateway.Run(ctx, func(ctx context.Context, event mooted.Event) error {
 
 `Gateway` also has `Info`, `Poll`, and `RunFrom`. Mooted has no WebSocket gateway. Save `batch.Cursor` or use `OnCursor` to resume later.
 
+When the API returns `GATEWAY_REPLAY_LIMIT`, `Run` and `RunFrom` move to the cursor in the error and continue. Set `gateway.RetryUnauthorized = 30 * time.Second` to retry a 401 response after a fixed delay. Without this setting, a 401 stops the loop.
+
 Send a webhook message without a bot token:
 
 ```go
@@ -135,6 +137,16 @@ opts := mooted.EditChannelOptions{
 - `Optional[T]` has `IsSet`, `IsNull`, and `Get`.
 
 Use `PageOptions` with `limit` and `after` list endpoints. Use `BeforeOptions` with `limit` and `before` list endpoints.
+
+## Helpers
+
+- `User.Name()` returns the display name, or the username when it is empty.
+- `User.Mention()` returns `<@id>` for a user, or `<@publicId>` when the ID is zero.
+- `User.IsBot()` reports whether the user is a bot.
+- `Member.HasPermission("sendMessages")` checks community-level permissions. Owners and administrators return true.
+- `NoMentions()` returns mention rules that notify nobody: `AllowedMentions: mooted.NoMentions()`.
+- `APIError.IsNotFound()` reports a 404 or `NOT_FOUND` error.
+- `APIError.UserMessage()` returns a short message for chat.
 
 ## API areas
 
@@ -171,7 +183,7 @@ if errors.As(err, &apiErr) {
 }
 ```
 
-The client keeps a local limit of 120 requests per minute for bot REST calls. It reads `X-RateLimit-*` headers and updates its budget. On HTTP 429, it waits for the retry delay and tries again up to 3 times. It stops early when the context ends.
+The client keeps a local limit of 120 requests per minute for bot REST calls. It reads `X-RateLimit-*` headers and updates its budget. On HTTP 429, it waits for the retry delay and tries again up to 3 times. It stops early when the context ends. `GATEWAY_REPLAY_LIMIT` is not retried with the same cursor; `Gateway` moves to `APIError.Cursor` instead.
 
 Interaction responses and gateway long polls do not use the bot REST budget.
 
@@ -182,3 +194,7 @@ Interaction responses and gateway long polls do not use the bot REST budget.
 - A forum post tag must already be defined on the forum. Otherwise the API returns a 400 error.
 - To clear an event end time, use `mooted.Null[string]()` for `ScheduledEnd`.
 - To create an invite that never expires, use `mooted.Ptr(0)` for `ExpiresIn`.
+- `MessageDeleteEvent` has `MessageID` and `AuthorID` aliases, plus `Author`, `Attachments`, `Pinned`, and `CreatedAt` when the API sends them.
+- `previousContent` is on `MessageUpdateEvent`, not `Message`.
+- Member events have optional `User` and `Nickname` fields. The public docs list only `userId`, `roleIds`, nickname, and timeout for these events. Fall back to `GetUser` or `GetMember` when the fields are empty.
+- `EditMember` sends `timeoutUntil` as RFC 3339, for example `2026-11-08T13:00:00Z`. The live API accepts this form and the `.000Z` form.

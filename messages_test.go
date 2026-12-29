@@ -481,3 +481,21 @@ func TestEmojiAndAllowedMentionsJSON(t *testing.T) {
 	assertJSONEqual(t, "users only", usersOnly, `{"users":[123]}`)
 
 }
+
+func TestNoMentions(t *testing.T) {
+	mentions := NoMentions()
+	if mentions == nil {
+		t.Fatal("NoMentions() returned nil")
+	}
+	raw, err := json.Marshal(mentions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSONEqual(t, "no mentions", raw, `{"parse":[]}`)
+
+	raw, err = json.Marshal(MessageOptions{Content: "quiet", AllowedMentions: NoMentions()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSONEqual(t, "message with no mentions", raw, `{"content":"quiet","allowed_mentions":{"parse":[]}}`)
+}

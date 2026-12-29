@@ -104,13 +104,39 @@ type MessageUpdateEvent struct {
 }
 
 // MessageDeleteEvent is the data for MESSAGE_DELETE. Content is empty without
-// the Message Content intent.
+// the Message Content intent. Author, Attachments, Pinned and CreatedAt are
+// filled when the API sends them.
+//
+// MessageID is an alias for ID. AuthorID is an alias for Author.ID, or UserID
+// when Author is empty.
 type MessageDeleteEvent struct {
-	ID          int64  `json:"id"`
-	ChannelID   int64  `json:"channelId"`
-	CommunityID int64  `json:"communityId"`
-	UserID      int64  `json:"userId,omitempty"`
-	Content     string `json:"content"`
+	ID          int64        `json:"id"`
+	MessageID   int64        `json:"-"`
+	ChannelID   int64        `json:"channelId"`
+	CommunityID int64        `json:"communityId"`
+	UserID      int64        `json:"userId,omitempty"`
+	AuthorID    int64        `json:"-"`
+	Author      User         `json:"author"`
+	Content     string       `json:"content"`
+	Attachments []Attachment `json:"attachments"`
+	Pinned      bool         `json:"pinned"`
+	CreatedAt   string       `json:"createdAt"`
+}
+
+// UnmarshalJSON decodes the event and fills the MessageID and AuthorID aliases.
+func (e *MessageDeleteEvent) UnmarshalJSON(data []byte) error {
+	type plain MessageDeleteEvent
+	var out plain
+	if err := json.Unmarshal(data, &out); err != nil {
+		return err
+	}
+	*e = MessageDeleteEvent(out)
+	e.MessageID = e.ID
+	e.AuthorID = e.Author.ID
+	if e.AuthorID == 0 {
+		e.AuthorID = e.UserID
+	}
+	return nil
 }
 
 // ReactionEvent is the data for MESSAGE_REACTION_ADD and
@@ -167,26 +193,32 @@ type CommunityDeleteEvent struct {
 	CommunityID int64 `json:"communityId"`
 }
 
-// MemberAddEvent is the data for MEMBER_ADD.
+// MemberAddEvent is the data for MEMBER_ADD. User and Nickname are filled when
+// the API includes them.
 type MemberAddEvent struct {
 	CommunityID int64   `json:"communityId"`
 	UserID      int64   `json:"userId"`
+	User        User    `json:"user"`
+	Nickname    *string `json:"nickname"`
 	RoleIDs     []int64 `json:"roleIds"`
 }
 
 // MemberRemoveEvent is the data for MEMBER_REMOVE. Reason is "leave", "kick"
-// or "ban".
+// or "ban". User is filled when the API includes it.
 type MemberRemoveEvent struct {
 	CommunityID int64   `json:"communityId"`
 	UserID      int64   `json:"userId"`
+	User        User    `json:"user"`
 	Reason      string  `json:"reason"`
 	RoleIDs     []int64 `json:"roleIds"`
 }
 
-// MemberUpdateEvent is the data for MEMBER_UPDATE.
+// MemberUpdateEvent is the data for MEMBER_UPDATE. User is filled when the API
+// includes it.
 type MemberUpdateEvent struct {
 	CommunityID  int64   `json:"communityId"`
 	UserID       int64   `json:"userId"`
+	User         User    `json:"user"`
 	RoleIDs      []int64 `json:"roleIds"`
 	Nickname     *string `json:"nickname"`
 	TimeoutUntil *string `json:"timeoutUntil"`
@@ -254,6 +286,9 @@ type Gateway struct {
 	client *Client
 	// OnCursor, when set, is called after each successful poll with the new cursor.
 	OnCursor func(cursor int64)
+	// RetryUnauthorized, when positive, makes Run and RunFrom wait this long
+	// after a 401 response and poll again. When zero, a 401 stops the loop.
+	RetryUnauthorized time.Duration
 
 	minBackoff time.Duration
 	maxBackoff time.Duration
@@ -293,8 +328,10 @@ func (g *Gateway) Poll(ctx context.Context, after int64) (*EventBatch, error) {
 
 // Run polls events until the context ends or a handler returns an error. It
 // starts after the newest cursor from Info. After a network error, a server
-// error or a 429 it reconnects with exponential backoff and jitter. A 401 or
-// other 4xx error stops the loop and is returned.
+// error or a 429 it reconnects with exponential backoff and jitter. A
+// GATEWAY_REPLAY_LIMIT error moves to APIError.Cursor and continues. Other 4xx
+// errors stop the loop and are returned; set RetryUnauthorized to retry a 401
+// after a fixed delay.
 func (g *Gateway) Run(ctx context.Context, handler EventHandler) error {
 	if handler == nil {
 		return errors.New("mooted: gateway handler is nil")
@@ -339,8 +376,24 @@ func (g *Gateway) run(ctx context.Context, cursor int64, handler EventHandler) e
 				return ctxErr
 			}
 			var apiErr *APIError
-			if errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != http.StatusTooManyRequests {
-				return err
+			if errors.As(err, &apiErr) {
+				if apiErr.Code == ErrorCodeGatewayReplayLimit {
+					if apiErr.Cursor == nil {
+						return err
+					}
+					cursor = *apiErr.Cursor
+					backoff = minBackoff
+					continue
+				}
+				if apiErr.StatusCode == http.StatusUnauthorized && g.RetryUnauthorized > 0 {
+					if err := sleepContext(ctx, g.RetryUnauthorized); err != nil {
+						return err
+					}
+					continue
+				}
+				if apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != http.StatusTooManyRequests {
+					return err
+				}
 			}
 			if err := sleepContext(ctx, backoffDelay(backoff)); err != nil {
 				return err

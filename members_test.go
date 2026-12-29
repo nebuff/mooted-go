@@ -292,3 +292,63 @@ func TestModerationEndpoints(t *testing.T) {
 		t.Errorf("page queries = %v, %v", reqs[3].Query, reqs[4].Query)
 	}
 }
+
+func TestUserHelpers(t *testing.T) {
+	user := User{
+		ID:          123,
+		PublicID:    "104857600123",
+		Username:    "sam#1024",
+		DisplayName: "Sam",
+		Bot:         false,
+	}
+	if got := user.Name(); got != "Sam" {
+		t.Errorf("Name() = %q, want Sam", got)
+	}
+	if got := user.Mention(); got != "<@123>" {
+		t.Errorf("Mention() = %q, want <@123>", got)
+	}
+	if user.IsBot() {
+		t.Error("IsBot() = true, want false")
+	}
+
+	user.DisplayName = ""
+	if got := user.Name(); got != "sam#1024" {
+		t.Errorf("Name() without display name = %q, want username", got)
+	}
+	user.ID = 0
+	if got := user.Mention(); got != "<@104857600123>" {
+		t.Errorf("Mention() without ID = %q, want public ID mention", got)
+	}
+	user.PublicID = ""
+	if got := user.Mention(); got != "" {
+		t.Errorf("Mention() with no IDs = %q, want empty", got)
+	}
+
+	bot := User{Bot: true}
+	if !bot.IsBot() {
+		t.Error("IsBot() = false, want true")
+	}
+}
+
+func TestMemberHasPermission(t *testing.T) {
+	member := Member{Permissions: []string{"viewChannel", "sendMessages"}}
+	if !member.HasPermission("viewChannel") || !member.HasPermission("sendMessages") {
+		t.Error("HasPermission returned false for held permissions")
+	}
+	if member.HasPermission("manageMessages") {
+		t.Error("HasPermission returned true for a missing permission")
+	}
+	if member.HasPermission("") {
+		t.Error("HasPermission returned true for an empty permission")
+	}
+
+	admin := Member{Permissions: []string{"viewChannel", "administrator"}}
+	if !admin.HasPermission("manageMessages") || !admin.HasPermission("administrator") {
+		t.Error("administrator should have every permission")
+	}
+
+	owner := Member{Owner: true}
+	if !owner.HasPermission("manageCommunity") {
+		t.Error("owner should have every permission")
+	}
+}

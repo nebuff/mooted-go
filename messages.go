@@ -239,6 +239,12 @@ func (a AllowedMentions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// NoMentions returns mention rules that notify nobody. Pass it as
+// AllowedMentions to suppress pings in a message.
+func NoMentions() *AllowedMentions {
+	return &AllowedMentions{Parse: []string{}}
+}
+
 // MessageOptions is the body for SendMessage.
 type MessageOptions struct {
 	Content         string           `json:"content,omitempty"`

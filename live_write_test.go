@@ -1003,23 +1003,30 @@ func TestLiveGatewayEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Gateway.Info: %v", err)
 	}
+	poll := func(after int64) *EventBatch {
+		t.Helper()
+		batch, err := gw.Poll(ctx, after)
+		if err != nil {
+			t.Fatalf("Gateway.Poll: %v", err)
+		}
+		if batch.Cursor <= after {
+			t.Errorf("gateway cursor = %d, want greater than %d", batch.Cursor, after)
+		}
+		return batch
+	}
+
 	channel := createLiveChannel(t, c, communityID, CreateChannelOptions{Name: "go-client-gateway"})
-	sent, err := c.SendMessage(ctx, channel.ID, MessageOptions{Content: "gateway live event check"})
+	originalContent := "gateway live event check"
+	sent, err := c.SendMessage(ctx, channel.ID, MessageOptions{Content: originalContent})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	batch, err := gw.Poll(ctx, info.Cursor)
-	if err != nil {
-		t.Fatalf("Gateway.Poll: %v", err)
-	}
-	if len(batch.Events) == 0 {
+	createBatch := poll(info.Cursor)
+	if len(createBatch.Events) == 0 {
 		t.Fatalf("Gateway.Poll returned no events after channel and message creation")
 	}
-	if batch.Cursor <= info.Cursor {
-		t.Errorf("gateway cursor = %d, want greater than %d", batch.Cursor, info.Cursor)
-	}
 	foundMessage := false
-	for _, event := range batch.Events {
+	for _, event := range createBatch.Events {
 		if event.Type != EventMessageCreate {
 			continue
 		}
@@ -1031,11 +1038,71 @@ func TestLiveGatewayEvents(t *testing.T) {
 			continue
 		}
 		foundMessage = true
-		if msg.ChannelID != channel.ID || msg.Content != "gateway live event check" {
+		if msg.ChannelID != channel.ID || msg.Content != originalContent {
 			t.Errorf("gateway message = channel %d content %q", msg.ChannelID, msg.Content)
 		}
 	}
 	if !foundMessage {
-		t.Errorf("MESSAGE_CREATE for message %d not in %d polled events", sent.ID, len(batch.Events))
+		t.Errorf("MESSAGE_CREATE for message %d not in %d polled events", sent.ID, len(createBatch.Events))
+	}
+
+	editedContent := "gateway live event check edited"
+	if _, err := c.EditMessage(ctx, channel.ID, sent.ID, EditMessageOptions{Content: Some(editedContent)}); err != nil {
+		t.Fatalf("EditMessage: %v", err)
+	}
+	updateBatch := poll(createBatch.Cursor)
+	foundUpdate := false
+	for _, event := range updateBatch.Events {
+		if event.Type != EventMessageUpdate {
+			continue
+		}
+		var msg MessageUpdateEvent
+		if err := event.Decode(&msg); err != nil {
+			t.Fatalf("decode MESSAGE_UPDATE event %d: %v", event.ID, err)
+		}
+		if msg.ID != sent.ID {
+			continue
+		}
+		foundUpdate = true
+		if msg.ChannelID != channel.ID || msg.Content != editedContent || msg.PreviousContent != originalContent {
+			t.Errorf("updated gateway message = channel %d content %q previous %q", msg.ChannelID, msg.Content, msg.PreviousContent)
+		}
+	}
+	if !foundUpdate {
+		t.Errorf("MESSAGE_UPDATE for message %d not in %d polled events", sent.ID, len(updateBatch.Events))
+	}
+
+	if err := c.DeleteMessage(ctx, channel.ID, sent.ID); err != nil {
+		t.Fatalf("DeleteMessage: %v", err)
+	}
+	deleteBatch := poll(updateBatch.Cursor)
+	foundDelete := false
+	var deleteEvent MessageDeleteEvent
+	for _, event := range deleteBatch.Events {
+		if event.Type != EventMessageDelete {
+			continue
+		}
+		var msg MessageDeleteEvent
+		if err := event.Decode(&msg); err != nil {
+			t.Fatalf("decode MESSAGE_DELETE event %d: %v", event.ID, err)
+		}
+		if msg.ID != sent.ID && msg.MessageID != sent.ID {
+			continue
+		}
+		foundDelete = true
+		deleteEvent = msg
+	}
+	if !foundDelete {
+		t.Errorf("MESSAGE_DELETE for message %d not in %d polled events", sent.ID, len(deleteBatch.Events))
+	} else {
+		if deleteEvent.MessageID != sent.ID || deleteEvent.ID != sent.ID || deleteEvent.ChannelID != channel.ID || deleteEvent.CommunityID != communityID {
+			t.Errorf("MESSAGE_DELETE ids = %+v", deleteEvent)
+		}
+		if deleteEvent.Author.ID <= 0 || deleteEvent.AuthorID != deleteEvent.Author.ID || deleteEvent.Author.Name() == "" {
+			t.Errorf("MESSAGE_DELETE author = %+v (authorId %d)", deleteEvent.Author, deleteEvent.AuthorID)
+		}
+		if deleteEvent.Content != editedContent || deleteEvent.CreatedAt == "" {
+			t.Errorf("MESSAGE_DELETE fields = %+v", deleteEvent)
+		}
 	}
 }
