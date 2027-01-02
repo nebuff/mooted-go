@@ -32,6 +32,13 @@ const (
 	PermissionModerateMembers = "moderateMembers"
 	// PermissionManageNicknames edits member nicknames.
 	PermissionManageNicknames = "manageNicknames"
+	// PermissionChangeNickname changes the bot's own nickname. @everyone holds
+	// it unless a community removed it.
+	PermissionChangeNickname = "changeNickname"
+	// PermissionUseExternalEmoji uses custom emojis from another community.
+	PermissionUseExternalEmoji = "useExternalEmoji"
+	// PermissionMentionEveryone mentions @everyone and @here.
+	PermissionMentionEveryone = "mentionEveryone"
 	// PermissionReadHistory reads message history.
 	PermissionReadHistory = "readHistory"
 	// PermissionSendMessages sends and edits messages.
