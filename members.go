@@ -87,9 +87,9 @@ type Member struct {
 }
 
 // HasPermission reports whether the member has the named community-level
-// permission, such as "viewChannel" or "sendMessages". Owners and members with
-// the "administrator" permission have every permission. It does not check
-// channel overwrites.
+// permission, such as PermissionViewChannel or PermissionSendMessages. Owners
+// and members with PermissionAdministrator have every permission. It does not
+// check channel overwrites.
 func (m Member) HasPermission(permission string) bool {
 	if permission == "" {
 		return false
