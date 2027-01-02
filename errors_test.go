@@ -8,6 +8,38 @@ import (
 	"time"
 )
 
+func TestErrorCodeConstants(t *testing.T) {
+	cases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"INVALID_TOKEN", ErrorCodeInvalidToken, "INVALID_TOKEN"},
+		{"MISSING_PERMISSIONS", ErrorCodeMissingPermissions, "MISSING_PERMISSIONS"},
+		{"BOT_SUSPENDED", ErrorCodeBotSuspended, "BOT_SUSPENDED"},
+		{"CANNOT_DM", ErrorCodeCannotDM, "CANNOT_DM"},
+		{"NOT_FOUND", ErrorCodeNotFound, "NOT_FOUND"},
+		{"ALREADY_RESPONDED", ErrorCodeAlreadyResponded, "ALREADY_RESPONDED"},
+		{"GATEWAY_LIMIT", ErrorCodeGatewayLimit, "GATEWAY_LIMIT"},
+		{"GATEWAY_RATE_LIMIT", ErrorCodeGatewayRateLimit, "GATEWAY_RATE_LIMIT"},
+		{"GATEWAY_REPLAY_LIMIT", ErrorCodeGatewayReplayLimit, "GATEWAY_REPLAY_LIMIT"},
+		{"INTERACTION_LIMIT", ErrorCodeInteractionLimit, "INTERACTION_LIMIT"},
+		{"VERIFICATION_REQUIRED", ErrorCodeVerificationRequired, "VERIFICATION_REQUIRED"},
+		{"MISSING_INTENT", ErrorCodeMissingIntent, "MISSING_INTENT"},
+		{"NOT_RESPONDED", ErrorCodeNotResponded, "NOT_RESPONDED"},
+		{"INTERACTION_EXPIRED", ErrorCodeInteractionExpired, "INTERACTION_EXPIRED"},
+		{"FOLLOWUP_LIMIT", ErrorCodeFollowupLimit, "FOLLOWUP_LIMIT"},
+		{"WEBHOOK_LIMIT", ErrorCodeWebhookLimit, "WEBHOOK_LIMIT"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Errorf("constant = %q, want %q", tc.got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadAPIErrorCursor(t *testing.T) {
 	resp := &http.Response{
 		StatusCode: http.StatusTooManyRequests,
